@@ -40,6 +40,10 @@ function makePassCode(): string {
   return `PASS-${randomBytes(16).toString('hex').toUpperCase()}`;
 }
 
+function normalizeTitle(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 function scryptDerive(password: string, saltHex: string, keyLen: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scrypt(password, saltHex, keyLen, { N: 16384, r: 8, p: 1 }, (err, derivedKey) => {
@@ -662,7 +666,6 @@ export class OpenCenterDb {
   }
 
   findCourseByTitle(branchId: string, title: string): CourseRecord | null {
-    const normalizeTitle = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
     const normalized = normalizeTitle(title);
     const matches = this.listCourses(branchId).filter(
       (c) => normalizeTitle(c.title) === normalized || normalizeTitle(c.titleZh) === normalized
@@ -678,12 +681,18 @@ export class OpenCenterDb {
   }
 
   findCatalogItemByTitle(branchId: string, title: string): CatalogItemRecord | null {
-    const normalized = title.trim().toLowerCase();
-    return (
-      this.listCatalogItems(branchId).find(
-        (it) => it.title.trim().toLowerCase() === normalized || it.titleZh.trim().toLowerCase() === normalized
-      ) ?? null
+    const normalized = normalizeTitle(title);
+    const matches = this.listCatalogItems(branchId).filter(
+      (it) => normalizeTitle(it.title) === normalized || normalizeTitle(it.titleZh) === normalized
     );
+    if (matches.length > 1) {
+      throw new DomainError(
+        409,
+        'CATALOG_TITLE_AMBIGUOUS',
+        `Multiple catalog items match "${title.trim()}" in this branch; specify catalogItemId.`
+      );
+    }
+    return matches[0] ?? null;
   }
 
   findTeacherByName(branchId: string, fullName: string): TeacherRecord | null {
@@ -788,12 +797,21 @@ export class OpenCenterDb {
     const branch = this.db.prepare('SELECT id, currency FROM branches WHERE id = ?').get(input.branchId);
     if (!branch) throw new DomainError(404, 'BRANCH_NOT_FOUND', 'Branch not found.');
 
+    const cleanTitle = input.title.trim();
+    const cleanTitleZh = (input.titleZh ?? input.title).trim();
+    if (
+      this.findCatalogItemByTitle(input.branchId, cleanTitle) ||
+      (cleanTitleZh && this.findCatalogItemByTitle(input.branchId, cleanTitleZh))
+    ) {
+      throw new DomainError(409, 'CATALOG_TITLE_EXISTS', `Catalog item "${cleanTitle}" already exists in branch.`);
+    }
+
     const record: CatalogItemRecord = {
       id: makeId('cat'),
       branchId: input.branchId,
       sku: (input.sku ?? `SKU-${randomBytes(3).toString('hex').toUpperCase()}`).trim(),
-      title: input.title.trim(),
-      titleZh: (input.titleZh ?? input.title).trim(),
+      title: cleanTitle,
+      titleZh: cleanTitleZh,
       kind: input.kind === 'material' ? 'material' : 'course',
       defaultCredits: input.kind === 'material' ? 0 : Math.max(1, Number(input.defaultCredits ?? 10)),
       priceCents: Math.max(0, Math.floor(input.priceCents)),

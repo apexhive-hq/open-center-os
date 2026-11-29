@@ -46,7 +46,7 @@ Usage:
 
   server.listen(port, host, () => {
     console.log(
-      `open-center-os MIT server listening on http://${host}:${port} (db: ${dbPath}${seeded ? ', seeded' : ''})`
+      `open-center-os MIT server listening on http://${host}:${port} (v${APP_VERSION}, db: ${dbPath}${seeded ? ', seeded' : ''})`
     );
     if (hasEnvSessionSecret) {
       console.log(

@@ -1113,21 +1113,23 @@ test('13. Restart without admin password preserves existing admin hash, CLI logs
     const cliDir = path.join(tmpDir, 'cli-data');
     const firstOut = await runCliOnce(cliDir);
     assert.ok(firstOut.includes(', seeded)'), `Expected ', seeded)' on initial seed:\n${firstOut}`);
+    assert.ok(firstOut.includes('v2.2.2'), `Expected v2.2.2 in startup listening banner:\n${firstOut}`);
     assert.ok(firstOut.includes('Using OPENCENTER_SESSION_SECRET from environment'));
 
     const secondOut = await runCliOnce(cliDir);
     assert.ok(!secondOut.includes(', seeded)'), `Expected no ', seeded)' when DB already seeded:\n${secondOut}`);
+    assert.ok(secondOut.includes('v2.2.2'), `Expected v2.2.2 in restart listening banner:\n${secondOut}`);
     assert.ok(secondOut.includes('Using OPENCENTER_SESSION_SECRET from environment'));
 
     const pkgJson = JSON.parse(await fs.readFile(path.join(process.cwd(), 'package.json'), 'utf8')) as { version: string };
-    assert.equal(pkgJson.version, '2.2.1');
+    assert.equal(pkgJson.version, '2.2.2');
   } finally {
     if (prevEnvPw !== undefined) process.env.OPENCENTER_ADMIN_PASSWORD = prevEnvPw;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('v2.2.1 regressions: persisted env session secret, course title duplicate/ambiguity guards, and version surfacing', async () => {
+test('v2.2.2 regressions: persisted env session secret, course & catalog title duplicate/ambiguity guards, and version surfacing', async () => {
   const { default: os } = await import('node:os');
   const { DatabaseSync } = await import('node:sqlite');
   const { OpenCenterDb, DomainError } = await import('../src/db.js');
@@ -1183,12 +1185,12 @@ test('v2.2.1 regressions: persisted env session secret, course title duplicate/a
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
     const healthJson = (await healthRes.json()) as { version?: string };
-    assert.equal(healthJson.version, '2.2.1');
+    assert.equal(healthJson.version, '2.2.2');
 
     const configRes = await fetch(`${baseUrl}/api/config`);
     assert.equal(configRes.status, 200);
     const configJson = (await configRes.json()) as { version?: string };
-    assert.equal(configJson.version, '2.2.1');
+    assert.equal(configJson.version, '2.2.2');
 
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
@@ -1259,7 +1261,63 @@ test('v2.2.1 regressions: persisted env session secret, course title duplicate/a
       (err: unknown) => err instanceof DomainError && err.status === 409 && err.code === 'COURSE_TITLE_AMBIGUOUS'
     );
 
-    // 3) CLI --help prints open-center-os v2.2.1
+    // 2b) POST /api/catalog duplicate normalized title & titleZh guard (per branch)
+    const cat1Res = await fetch(`${baseUrl}/api/catalog`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({
+        branchId: br1.id,
+        title: 'Starter Kit',
+        titleZh: '入門材料包',
+        kind: 'material',
+        priceCents: 25000
+      })
+    });
+    assert.equal(cat1Res.status, 201);
+
+    const dupCatTitleRes = await fetch(`${baseUrl}/api/catalog`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({
+        branchId: br1.id,
+        title: '  starter   kit ',
+        kind: 'material',
+        priceCents: 25000
+      })
+    });
+    assert.equal(dupCatTitleRes.status, 409);
+    const dupCatTitleJson = (await dupCatTitleRes.json()) as { error?: string };
+    assert.equal(dupCatTitleJson.error, 'CATALOG_TITLE_EXISTS');
+
+    const dupCatZhRes = await fetch(`${baseUrl}/api/catalog`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({
+        branchId: br1.id,
+        title: 'Starter Bundle',
+        titleZh: ' 入門材料包 ',
+        kind: 'material',
+        priceCents: 25000
+      })
+    });
+    assert.equal(dupCatZhRes.status, 409);
+    const dupCatZhJson = (await dupCatZhRes.json()) as { error?: string };
+    assert.equal(dupCatZhJson.error, 'CATALOG_TITLE_EXISTS');
+
+    const crossBranchCatRes = await fetch(`${baseUrl}/api/catalog`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({
+        branchId: br2.id,
+        title: 'Starter Kit',
+        titleZh: '入門材料包',
+        kind: 'material',
+        priceCents: 25000
+      })
+    });
+    assert.equal(crossBranchCatRes.status, 201);
+
+    // 3) CLI --help prints open-center-os v2.2.2
     const helpOut = await new Promise<string>((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(process.cwd(), 'dist', 'src', 'cli.js'), '--help'], {
         cwd: process.cwd(),
@@ -1278,7 +1336,7 @@ test('v2.2.1 regressions: persisted env session secret, course title duplicate/a
         else reject(new Error(`cli --help exited ${code}: ${out}`));
       });
     });
-    assert.ok(helpOut.includes('open-center-os v2.2.1'), `Expected version in --help output:\n${helpOut}`);
+    assert.ok(helpOut.includes('open-center-os v2.2.2'), `Expected version in --help output:\n${helpOut}`);
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

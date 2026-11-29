@@ -1,10 +1,12 @@
 # open-center-os
 
+[![CI](https://github.com/apexhive-hq/open-center-os/actions/workflows/ci.yml/badge.svg)](https://github.com/apexhive-hq/open-center-os/actions/workflows/ci.yml)
+
 Self-hosted multi-branch operations server (`node:sqlite` on Node >= 24) and trilingual UI (EN/繁中/簡中) for learning centers, tutoring studios, and appointment-based service businesses. Run student & CRM trial leads, weekly class timetables & teacher rosters, QR check-in passes, touch POS invoicing & refunds with bilingual EN/ZH receipts, and multi-branch revenue analytics in one self-contained Node + SQLite deployment.
 
 ```
 +-----------------------------------------------------------------------------+
-|                        open-center-os v2.2.1 Architecture                    |
+|                        open-center-os v2.2.2 Architecture                    |
 +-----------------------------------------------------------------------------+
 |  Web App Shell (server/public) ---> Node 24 HTTP + node:sqlite (server/src)  |
 |  - scrypt + SQLite Session Auth     - Login Rate Limit + Strict CORS        |
@@ -26,7 +28,9 @@ Self-hosted multi-branch operations server (`node:sqlite` on Node >= 24) and tri
 
 ## Quickstart
 
-Requires **Node >= 24.0.0** (uses built-in unflagged `node:sqlite`; matches `engines.node` in `server/package.json` and `node:24-slim` in `Dockerfile`).
+**Prerequisites:** **Node >= 24.0.0** (built-in unflagged `node:sqlite`, matching `engines.node` in `server/package.json` and `node:24-slim` in `Dockerfile`) and **pnpm** (e.g. `corepack enable` or `npm install -g pnpm`).
+
+`open-center-os` runs directly from source or Docker (there is no published npm package or hosted public demo URL).
 
 ```bash
 git clone https://github.com/apexhive-hq/open-center-os.git
@@ -35,6 +39,14 @@ pnpm install --ignore-scripts
 pnpm run build
 OPENCENTER_ADMIN_PASSWORD="change-me-local" node dist/src/cli.js serve --seed --port 3800 --data-dir ./data
 ```
+
+### First-Hour Setup (After Sign-In)
+
+1. **Teachers:** Add branch instructors under **Teachers** so timetable slots bind to real staff records.
+2. **Courses:** Create course packages (default credits, price, bilingual EN/ZH titles) or POS catalog SKUs under **Courses / Catalog**.
+3. **Enroll:** Register students and assign them to weekly **Timetable** slots.
+4. **POS:** Ring up course packages or materials in the multi-item **Touch POS** cart to issue bilingual EN/ZH receipts (`INV-...`) and deduct/grant credits.
+5. **Portal:** Open or scan a student's deterministic QR pass (`/api/pass/:passCode.svg` -> `/portal/:passCode`) for read-only balance lookup and class check-in.
 
 ### Docker (Durable Volume, Opt-In Demo Seeding)
 
@@ -63,4 +75,4 @@ cd open-center-os/server && pnpm test
 
 ---
 
-License: [MIT](LICENSE) · Support: `apexhive.hq@proton.me`.
+License: [MIT](LICENSE) · Changelog: [CHANGELOG.md](CHANGELOG.md) · Security: [SECURITY.md](SECURITY.md) · Support: `apexhive.hq@proton.me`.
