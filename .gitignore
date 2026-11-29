@@ -5,7 +5,11 @@ dist/
 .wrangler/
 .wrangler-state/
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.db
 *.db-wal
 *.db-shm
+**/session.secret
+server/data/
 coverage/

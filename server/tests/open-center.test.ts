@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createOpenCenterServer } from '../src/app.js';
+import { createOpenCenterServer, loadOrCreateSessionSecret } from '../src/app.js';
 import { OpenCenterDb } from '../src/db.js';
 import { renderStudentPassSvg } from '../src/qr-svg.js';
 import { seedDemoData } from '../src/seed.js';
@@ -865,4 +866,432 @@ test('10. Enforces strict multi-branch isolation on schedule updates/enroll/atte
     assert.ok(csvA.includes('Alice Alpha'));
     assert.ok(!csvA.includes('Bob Beta'));
   });
+});
+
+test('11. POS checkout inherits catalog/course Chinese titleZh or localized fallback when titleZh is omitted', async () => {
+  await withServer(async ({ baseUrl, db, authHeaders }) => {
+    const br = db.createBranch({ code: 'TST', name: 'Tsim Sha Tsui Studio', nameZh: '尖沙咀工作室' });
+    const stu = db.createStudent({ branchId: br.id, fullName: 'Emma Ng', fullNameZh: '吳思穎' });
+    const course = db.createCourse({
+      branchId: br.id,
+      title: 'Violin Grade 5',
+      titleZh: 'ABRSM 五級小提琴',
+      defaultCredits: 10,
+      priceCents: 400000
+    });
+    db.createCatalogItem({
+      branchId: br.id,
+      sku: 'BK-VLN-05',
+      title: 'Violin Theory Book',
+      titleZh: '小提琴樂理練習冊',
+      kind: 'material',
+      priceCents: 18000
+    });
+
+    const checkoutRes = await fetch(`${baseUrl}/api/pos/checkout`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        branchId: br.id,
+        studentId: stu.id,
+        items: [
+          { courseId: course.id, title: 'Violin Grade 5', kind: 'course', qty: 1, unitPriceCents: 400000, creditsPerUnit: 10 },
+          { title: 'Violin Theory Book', kind: 'material', qty: 2, unitPriceCents: 18000 },
+          { title: 'Custom Rosin Kit', kind: 'material', qty: 1, unitPriceCents: 8000 }
+        ],
+        paymentMethod: 'fps'
+      })
+    });
+    assert.equal(checkoutRes.status, 201);
+    const out = (await checkoutRes.json()) as {
+      invoice: { itemLabelZh: string; lines: Array<{ title: string; titleZh: string }> };
+    };
+    assert.equal(out.invoice.lines[0].titleZh, 'ABRSM 五級小提琴 ×1');
+    assert.equal(out.invoice.lines[1].titleZh, '小提琴樂理練習冊 ×2');
+    assert.equal(out.invoice.lines[2].titleZh, 'Custom Rosin Kit（教材/項目） ×1');
+    assert.ok(out.invoice.itemLabelZh.includes('ABRSM 五級小提琴 ×1'));
+    assert.ok(out.invoice.itemLabelZh.includes('小提琴樂理練習冊 ×2'));
+  });
+});
+
+test('12. Persisted session.secret survives restarts, POS checkout reuses existing course by title, CSV includes ZH columns, and UI I18N parity holds', async () => {
+  // Part A: Persisted session.secret keeps pre-restart Bearer token valid after DB & server restart
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-center-restart-'));
+  const dbPath = path.join(tmpDir, 'open-center.sqlite');
+  let preRestartToken = '';
+  const secret1 = loadOrCreateSessionSecret(tmpDir);
+
+  {
+    const db1 = new OpenCenterDb(dbPath);
+    const s1 = createOpenCenterServer({ db: db1, adminPassword: TEST_ADMIN_PASSWORD, sessionSecret: secret1 });
+    await new Promise<void>((resolve) => s1.listen(0, '127.0.0.1', () => resolve()));
+    const addr1 = s1.address();
+    assert.ok(addr1 && typeof addr1 === 'object');
+    const loginRes = await fetch(`http://127.0.0.1:${addr1.port}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: TEST_ADMIN_PASSWORD })
+    });
+    assert.equal(loginRes.status, 200);
+    preRestartToken = ((await loginRes.json()) as { token: string }).token;
+    s1.close();
+    db1.close();
+  }
+
+  const secret2 = loadOrCreateSessionSecret(tmpDir);
+  assert.equal(secret2, secret1, 'session.secret must persist across restarts');
+
+  {
+    const db2 = new OpenCenterDb(dbPath);
+    const s2 = createOpenCenterServer({ db: db2, adminPassword: TEST_ADMIN_PASSWORD, sessionSecret: secret2 });
+    await new Promise<void>((resolve) => s2.listen(0, '127.0.0.1', () => resolve()));
+    const addr2 = s2.address();
+    assert.ok(addr2 && typeof addr2 === 'object');
+    try {
+      const brRes = await fetch(`http://127.0.0.1:${addr2.port}/api/branches`, {
+        headers: { authorization: `Bearer ${preRestartToken}` }
+      });
+      assert.equal(brRes.status, 200, 'Pre-restart session token must stay valid with persisted session.secret');
+    } finally {
+      s2.close();
+      db2.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  // Part B: POS checkout omitting courseId matches existing branch course by title (no duplication) + CSV ZH columns
+  await withServer(async ({ baseUrl, db, authHeaders }) => {
+    const br = db.createBranch({ code: 'CWB', name: 'Causeway Bay Studio', nameZh: '銅鑼灣旗艦教室' });
+    const existingCourse = db.createCourse({
+      branchId: br.id,
+      title: 'Piano Grade 5',
+      titleZh: '五級鋼琴',
+      defaultCredits: 10,
+      priceCents: 380000
+    });
+    const stu = db.createStudent({
+      branchId: br.id,
+      fullName: 'Alice Chan',
+      fullNameZh: '陳曉晴'
+    });
+
+    const checkoutRes = await fetch(`${baseUrl}/api/pos/checkout`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        branchId: br.id,
+        studentId: stu.id,
+        items: [{ title: 'Piano Grade 5', kind: 'course', qty: 1, unitPriceCents: 380000, creditsPerUnit: 10 }],
+        paymentMethod: 'fps'
+      })
+    });
+    assert.equal(checkoutRes.status, 201);
+    const out = (await checkoutRes.json()) as {
+      enrollments: Array<{ courseId: string; courseTitleZh: string }>;
+    };
+    assert.equal(db.listCourses(br.id).length, 1, 'Existing course must not be duplicated when courseId is omitted');
+    assert.equal(out.enrollments[0].courseId, existingCourse.id);
+    assert.equal(out.enrollments[0].courseTitleZh, '五級鋼琴');
+
+    const csvText = await (await fetch(`${baseUrl}/api/invoices/export.csv?branchId=${br.id}`, { headers: authHeaders })).text();
+    const [headerLine, dataLine] = csvText.trim().split('\n');
+    assert.ok(headerLine.includes('branchZh,student,studentZh,item,itemZh'));
+    assert.ok(dataLine.includes('銅鑼灣旗艦教室'));
+    assert.ok(dataLine.includes('陳曉晴'));
+    assert.ok(dataLine.includes('五級鋼琴 ×1'));
+
+    // Part C: UI login username hint & localized receipt labels
+    const appJs = await fs.readFile(path.join(process.cwd(), 'public', 'app.js'), 'utf8');
+    const html = await fs.readFile(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
+    assert.ok(html.includes('Default username: admin'));
+    assert.ok(appJs.includes('t.receiptPayment'));
+    assert.ok(appJs.includes('t.receiptStatus'));
+    assert.ok(appJs.includes('t.receiptDate'));
+  });
+});
+
+test('13. Restart without admin password preserves existing admin hash, CLI logs session secret & seed status accurately, and GET /api/teachers works', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-center-pw-'));
+  const dbPath = path.join(tmpDir, 'open-center.sqlite');
+  const prevEnvPw = process.env.OPENCENTER_ADMIN_PASSWORD;
+  delete process.env.OPENCENTER_ADMIN_PASSWORD;
+
+  try {
+    // Part A: Create DB with known password, then restart WITHOUT passing adminPassword or env
+    {
+      const db1 = new OpenCenterDb(dbPath);
+      const s1 = createOpenCenterServer({ db: db1, adminPassword: 'Initial-Pass-2026!' });
+      assert.equal(s1.generatedPasswordUsed, false);
+      s1.close();
+      db1.close();
+    }
+
+    {
+      const db2 = new OpenCenterDb(dbPath);
+      const s2 = createOpenCenterServer({ db: db2 });
+      assert.equal(s2.generatedPasswordUsed, false, 'Must not regenerate password when admin already exists');
+      assert.equal(s2.adminPassword, '');
+      await new Promise<void>((resolve) => s2.listen(0, '127.0.0.1', () => resolve()));
+      const addr2 = s2.address();
+      assert.ok(addr2 && typeof addr2 === 'object');
+      try {
+        const loginRes = await fetch(`http://127.0.0.1:${addr2.port}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ password: 'Initial-Pass-2026!' })
+        });
+        assert.equal(loginRes.status, 200, 'Existing admin password must continue working after restart without password flag');
+        const { token } = (await loginRes.json()) as { token: string };
+
+        // GET /api/teachers works with auth and rejects unauthenticated
+        assert.equal((await fetch(`http://127.0.0.1:${addr2.port}/api/teachers`)).status, 401);
+        const br = db2.createBranch({ code: 'TCH', name: 'Teacher Branch' });
+        db2.createTeacher({ branchId: br.id, fullName: 'Ms. Ada Ho' });
+        const tchRes = await fetch(`http://127.0.0.1:${addr2.port}/api/teachers?branchId=${br.id}`, {
+          headers: { authorization: `Bearer ${token}` }
+        });
+        assert.equal(tchRes.status, 200);
+        const tchJson = (await tchRes.json()) as { teachers: Array<{ fullName: string }> };
+        assert.equal(tchJson.teachers[0].fullName, 'Ms. Ada Ho');
+      } finally {
+        s2.close();
+        db2.close();
+      }
+    }
+
+    // Part B: CLI logs env OPENCENTER_SESSION_SECRET notice and omits ', seeded' when DB is already seeded
+    const runCliOnce = (dataDir: string) =>
+      new Promise<string>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          ['dist/src/cli.js', 'serve', '--port', '0', '--seed', '--data-dir', dataDir],
+          {
+            cwd: process.cwd(),
+            env: {
+              ...process.env,
+              OPENCENTER_ADMIN_PASSWORD: 'Cli-Test-Password-2026!',
+              OPENCENTER_SESSION_SECRET: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+            },
+            stdio: ['ignore', 'pipe', 'pipe']
+          }
+        );
+        let out = '';
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            child.kill();
+            reject(new Error(`CLI startup timed out. Output so far:\n${out}`));
+          }
+        }, 5000);
+        child.stdout.on('data', (chunk) => {
+          out += chunk.toString('utf8');
+          if (out.includes('open-center-os MIT server listening')) {
+            // Allow one tick for immediate console.log lines right after listening
+            setTimeout(() => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                child.once('exit', () => resolve(out));
+                child.kill();
+              }
+            }, 80);
+          }
+        });
+        child.stderr.on('data', (chunk) => {
+          out += chunk.toString('utf8');
+        });
+        child.on('error', (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        });
+      });
+
+    const cliDir = path.join(tmpDir, 'cli-data');
+    const firstOut = await runCliOnce(cliDir);
+    assert.ok(firstOut.includes(', seeded)'), `Expected ', seeded)' on initial seed:\n${firstOut}`);
+    assert.ok(firstOut.includes('Using OPENCENTER_SESSION_SECRET from environment'));
+
+    const secondOut = await runCliOnce(cliDir);
+    assert.ok(!secondOut.includes(', seeded)'), `Expected no ', seeded)' when DB already seeded:\n${secondOut}`);
+    assert.ok(secondOut.includes('Using OPENCENTER_SESSION_SECRET from environment'));
+
+    const pkgJson = JSON.parse(await fs.readFile(path.join(process.cwd(), 'package.json'), 'utf8')) as { version: string };
+    assert.equal(pkgJson.version, '2.2.1');
+  } finally {
+    if (prevEnvPw !== undefined) process.env.OPENCENTER_ADMIN_PASSWORD = prevEnvPw;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.2.1 regressions: persisted env session secret, course title duplicate/ambiguity guards, and version surfacing', async () => {
+  const { default: os } = await import('node:os');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { OpenCenterDb, DomainError } = await import('../src/db.js');
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-center-221-'));
+  const prevSessionSecret = process.env.OPENCENTER_SESSION_SECRET;
+  let server: ReturnType<typeof createOpenCenterServer> | null = null;
+  let db: InstanceType<typeof OpenCenterDb> | null = null;
+
+  try {
+    // 1) OPENCENTER_SESSION_SECRET persists to session.secret and fails closed on mismatch
+    const secretDir = path.join(tmpDir, 'secret-dir');
+    const envSecret = 'env-secret-alpha-0123456789abcdef0123456789abcdef';
+    process.env.OPENCENTER_SESSION_SECRET = envSecret;
+    const loaded1 = loadOrCreateSessionSecret(secretDir);
+    assert.equal(loaded1, envSecret);
+
+    const secretFile = path.join(secretDir, 'session.secret');
+    assert.equal((await fs.readFile(secretFile, 'utf8')).trim(), envSecret);
+    if (process.platform !== 'win32') {
+      const stat = await fs.stat(secretFile);
+      assert.equal(stat.mode & 0o777, 0o600);
+    }
+
+    delete process.env.OPENCENTER_SESSION_SECRET;
+    assert.equal(loadOrCreateSessionSecret(secretDir), envSecret);
+
+    process.env.OPENCENTER_SESSION_SECRET = 'mismatched-secret-beta-0123456789abcdef';
+    assert.throws(() => loadOrCreateSessionSecret(secretDir), /OPENCENTER_SESSION_SECRET does not match/);
+
+    // 2) Duplicate course title per branch, cross-branch allowance, ambiguity guard, and /api/config + /api/health versions
+    const dataDir = path.join(tmpDir, 'data');
+    await fs.mkdir(dataDir, { recursive: true });
+    const dbPath = path.join(dataDir, 'open-center.sqlite');
+    db = new OpenCenterDb(dbPath);
+    const br1 = db.createBranch({ code: 'BR1', name: 'Branch One' });
+    const br2 = db.createBranch({ code: 'BR2', name: 'Branch Two' });
+
+    const adminPassword = 'TestAdminPassword!221';
+    await db.upsertAdminPassword('admin', adminPassword);
+
+    server = createOpenCenterServer({
+      db,
+      adminPassword,
+      sessionSecret: envSecret,
+      dataDir
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as { version?: string };
+    assert.equal(healthJson.version, '2.2.1');
+
+    const configRes = await fetch(`${baseUrl}/api/config`);
+    assert.equal(configRes.status, 200);
+    const configJson = (await configRes.json()) as { version?: string };
+    assert.equal(configJson.version, '2.2.1');
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: adminPassword })
+    });
+    assert.equal(loginRes.status, 200);
+    const sessionCookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+    assert.ok(sessionCookie.includes('oc_session='), 'Expected session cookie from login');
+
+    const create1Res = await fetch(`${baseUrl}/api/courses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({
+        branchId: br1.id,
+        title: 'Robotics Lab',
+        titleZh: '機器人實驗課',
+        defaultCredits: 8,
+        priceCents: 160000
+      })
+    });
+    assert.equal(create1Res.status, 201);
+
+    const dupHttpRes = await fetch(`${baseUrl}/api/courses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({
+        branchId: br1.id,
+        title: '  robotics   lab  ',
+        defaultCredits: 8,
+        priceCents: 160000
+      })
+    });
+    assert.equal(dupHttpRes.status, 409);
+    const dupHttpJson = (await dupHttpRes.json()) as { error?: string };
+    assert.equal(dupHttpJson.error, 'COURSE_TITLE_EXISTS');
+
+    const crossBranchRes = await fetch(`${baseUrl}/api/courses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({
+        branchId: br2.id,
+        title: 'Robotics Lab',
+        defaultCredits: 8,
+        priceCents: 160000
+      })
+    });
+    assert.equal(crossBranchRes.status, 201);
+
+    assert.throws(
+      () => db!.createCourse({ branchId: br1.id, title: 'Robotics Lab', defaultCredits: 4, priceCents: 80000 }),
+      (err: unknown) => err instanceof DomainError && err.status === 409 && err.code === 'COURSE_TITLE_EXISTS'
+    );
+
+    const rawDb = new DatabaseSync(dbPath);
+    try {
+      rawDb
+        .prepare(
+          'INSERT INTO courses (id, branch_id, title, title_zh, category, default_credits, price_cents, currency, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run('crs_dup_manual', br1.id, 'Robotics Lab', '機器人實驗課', 'education', 8, 160000, 'HKD', new Date().toISOString());
+    } finally {
+      rawDb.close();
+    }
+
+    assert.throws(
+      () => db!.findCourseByTitle(br1.id, 'Robotics Lab'),
+      (err: unknown) => err instanceof DomainError && err.status === 409 && err.code === 'COURSE_TITLE_AMBIGUOUS'
+    );
+
+    // 3) CLI --help prints open-center-os v2.2.1
+    const helpOut = await new Promise<string>((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(process.cwd(), 'dist', 'src', 'cli.js'), '--help'], {
+        cwd: process.cwd(),
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let out = '';
+      child.stdout.on('data', (d) => {
+        out += d.toString();
+      });
+      child.stderr.on('data', (d) => {
+        out += d.toString();
+      });
+      child.once('error', reject);
+      child.once('exit', (code) => {
+        if (code === 0) resolve(out);
+        else reject(new Error(`cli --help exited ${code}: ${out}`));
+      });
+    });
+    assert.ok(helpOut.includes('open-center-os v2.2.1'), `Expected version in --help output:\n${helpOut}`);
+  } finally {
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    if (db) {
+      try {
+        (db as unknown as { close?: () => void }).close?.();
+      } catch {
+        // ignore
+      }
+    }
+    if (prevSessionSecret === undefined) delete process.env.OPENCENTER_SESSION_SECRET;
+    else process.env.OPENCENTER_SESSION_SECRET = prevSessionSecret;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

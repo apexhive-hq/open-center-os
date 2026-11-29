@@ -13,8 +13,8 @@
       githubLink: 'GitHub MIT Repo',
       menuBtn: 'Menu',
       authLoginHeading: 'Admin Sign-In Required (SQLite Server Mode)',
-      authLoginSub: 'All student, POS, lead, branch, and invoice API routes are protected by HMAC-SHA256 HttpOnly sessions.',
-      authPasswordPh: 'Admin password (OPENCENTER_ADMIN_PASSWORD)',
+      authLoginSub: 'Default username: admin. All student, POS, lead, branch, and invoice API routes are protected by HMAC-SHA256 HttpOnly sessions.',
+      authPasswordPh: 'Admin password (default user: admin)',
       authLoginBtn: 'Sign In',
       authLogoutBtn: 'Sign Out',
       heroPill: 'Multi-Branch Operations',
@@ -121,6 +121,13 @@
       footerCopy: 'open-center-os — Multi-Branch Center & Studio Operations OS (MIT)',
       supportLbl: 'Support:',
       receiptTitle: 'Bilingual Official Receipt / 正式收據',
+      receiptInvNo: 'Invoice #',
+      receiptStudent: 'Student / Client',
+      receiptPayment: 'Payment',
+      receiptStatus: 'Status',
+      receiptDate: 'Date',
+      receiptDiscount: 'Discount',
+      receiptTotal: 'Total',
       printBtn: 'Print',
       creditModalTitle: 'Credit Adjustment & Makeup Ledger',
       creditPlus: '+1 Makeup',
@@ -132,7 +139,7 @@
       cancelBtn: 'Cancel',
       saveChanges: 'Save Changes',
       days: ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
-      methods: { fps: 'FPS', card: 'Card', cash: 'Cash', usdc: 'USDC' },
+      methods: { fps: 'FPS', card: 'Card', cash: 'Cash', usdc: 'USDC', bank: 'Bank transfer' },
       mitBannerOk: 'Multi-branch operations enabled across all configured locations.',
     },
     'zh-HK': {
@@ -143,8 +150,8 @@
       githubLink: 'GitHub MIT 原始碼',
       menuBtn: '選單',
       authLoginHeading: '需要管理員登入（SQLite 伺服器模式）',
-      authLoginSub: '所有學員、POS、CRM 線索、分店及發票 API 均受 HMAC-SHA256 HttpOnly 工作階段保護。',
-      authPasswordPh: '管理員密碼（OPENCENTER_ADMIN_PASSWORD）',
+      authLoginSub: '預設管理員帳號為 admin。所有學員、POS、CRM 線索、分店及發票 API 均受 HMAC-SHA256 HttpOnly 工作階段保護。',
+      authPasswordPh: '管理員密碼（預設帳號：admin）',
       authLoginBtn: '登入',
       authLogoutBtn: '登出',
       heroPill: '多分店營運系統',
@@ -251,6 +258,13 @@
       footerCopy: 'open-center-os — 多分店教室與工作室營運系統 (MIT)',
       supportLbl: '技術支援：',
       receiptTitle: '正式雙語收據 / Bilingual Official Receipt',
+      receiptInvNo: '發票編號',
+      receiptStudent: '學員 / 客戶',
+      receiptPayment: '付款方式',
+      receiptStatus: '狀態',
+      receiptDate: '日期',
+      receiptDiscount: '折扣',
+      receiptTotal: '合計',
       printBtn: '列印',
       creditModalTitle: '堂數調整與補堂紀錄',
       creditPlus: '+1 補堂',
@@ -262,7 +276,7 @@
       cancelBtn: '取消',
       saveChanges: '儲存變更',
       days: ['', '週一', '週二', '週三', '週四', '週五', '週六', '週日'],
-      methods: { fps: '轉數快 FPS', card: '刷卡', cash: '現金', usdc: 'USDC' },
+      methods: { fps: '轉數快 FPS', card: '刷卡', cash: '現金', usdc: 'USDC', bank: '銀行轉帳' },
       mitBannerOk: '已啟用多分店集中管理，可按需要新增分店。',
     },
     'zh-CN': {
@@ -273,8 +287,8 @@
       githubLink: 'GitHub MIT 仓库',
       menuBtn: '菜单',
       authLoginHeading: '需要管理员登录（SQLite 服务器模式）',
-      authLoginSub: '所有学员、POS、CRM 线索、校区及发票 API 均受 HMAC-SHA256 HttpOnly 会话保护。',
-      authPasswordPh: '管理员密码（OPENCENTER_ADMIN_PASSWORD）',
+      authLoginSub: '默认管理员账号为 admin。所有学员、POS、CRM 线索、校区及发票 API 均受 HMAC-SHA256 HttpOnly 会话保护。',
+      authPasswordPh: '管理员密码（默认账号：admin）',
       authLoginBtn: '登录',
       authLogoutBtn: '退出登录',
       heroPill: '多校区运营系统',
@@ -381,6 +395,13 @@
       footerCopy: 'open-center-os — 多校区教育中心与工作室运营系统 (MIT)',
       supportLbl: '技术支持：',
       receiptTitle: '正式双语收据 / Bilingual Official Receipt',
+      receiptInvNo: '发票号',
+      receiptStudent: '学员 / 客户',
+      receiptPayment: '支付方式',
+      receiptStatus: '状态',
+      receiptDate: '日期',
+      receiptDiscount: '折扣',
+      receiptTotal: '合计',
       printBtn: '打印',
       creditModalTitle: '课时调整与补课记录',
       creditPlus: '+1 补课',
@@ -392,7 +413,7 @@
       cancelBtn: '取消',
       saveChanges: '保存更改',
       days: ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'],
-      methods: { fps: 'FPS', card: '刷卡', cash: '现金', usdc: 'USDC' },
+      methods: { fps: 'FPS', card: '刷卡', cash: '现金', usdc: 'USDC', bank: '银行转账' },
       mitBannerOk: '已启用多校区集中管理，可按需要新增校区。',
     },
   };
@@ -641,6 +662,8 @@
         id: c.id,
         branchId: c.branchId,
         title: c.title,
+        titleZh: c.titleZh || '',
+        isCourseRecord: true,
         kind: 'course',
         credits: c.defaultCredits,
         priceHkd: Math.round(c.priceCents / 100),
@@ -649,6 +672,8 @@
         id: it.id,
         branchId: it.branchId,
         title: it.title,
+        titleZh: it.titleZh || '',
+        isCourseRecord: false,
         kind: it.kind,
         credits: it.defaultCredits,
         priceHkd: Math.round(it.priceCents / 100),
@@ -683,6 +708,7 @@
       branchId: inv.branchId,
       items: (inv.lines || []).map((l) => ({
         title: l.title,
+        titleZh: l.titleZh || l.title,
         qty: l.qty,
         priceHkd: Math.round(l.unitPriceCents / 100),
       })),
@@ -1262,20 +1288,23 @@
   }
 
   function openReceiptModal(inv) {
+    const t = I18N[lang];
     const meta = $('receipt-meta');
     const lines = $('receipt-lines');
+    const methodLabel = t.methods[inv.method] || String(inv.method).toUpperCase();
     meta.replaceChildren(
-      el('div', '', `Invoice #: ${inv.invoiceNo}`),
-      el('div', '', `Student / Client: ${inv.studentName} (${inv.branch || state.branchId})`),
-      el('div', '', `Payment: ${String(inv.method).toUpperCase()} · Status: ${invoiceStatusText(inv.status)} · Date: ${inv.createdAt}`)
+      el('div', '', `${t.receiptInvNo}: ${inv.invoiceNo}`),
+      el('div', '', `${t.receiptStudent}: ${inv.studentName} (${inv.branch || state.branchId})`),
+      el('div', '', `${t.receiptPayment}: ${methodLabel} · ${t.receiptStatus}: ${invoiceStatusText(inv.status)} · ${t.receiptDate}: ${inv.createdAt}`)
     );
-    const itemLines = (inv.items || []).map((it) =>
-      el('div', '', `${it.title} × ${it.qty} — HK$${it.priceHkd * it.qty}`)
-    );
+    const itemLines = (inv.items || []).map((it) => {
+      const label = it.titleZh && it.titleZh !== it.title ? `${it.title} / ${it.titleZh}` : it.title;
+      return el('div', '', `${label} × ${it.qty} — HK$${it.priceHkd * it.qty}`);
+    });
     if (inv.discountHkd > 0) {
-      itemLines.push(el('div', '', `Discount: -HK$${inv.discountHkd}`));
+      itemLines.push(el('div', '', `${t.receiptDiscount}: -HK$${inv.discountHkd}`));
     }
-    itemLines.push(el('strong', '', `Total: HK$${inv.amountHkd}`));
+    itemLines.push(el('strong', '', `${t.receiptTotal}: HK$${inv.amountHkd}`));
     lines.replaceChildren(...itemLines);
     $('receipt-modal').hidden = false;
   }
@@ -1817,7 +1846,9 @@
             branchId: state.branchId,
             studentId: stuOut.student.id,
             items: cart.map((c) => ({
+              ...(c.isCourseRecord && c.id ? { courseId: c.id } : {}),
               title: c.title,
+              ...(c.titleZh ? { titleZh: c.titleZh } : {}),
               kind: c.credits > 0 ? 'course' : 'material',
               qty: c.qty,
               unitPriceCents: Math.round(c.priceHkd * 100),

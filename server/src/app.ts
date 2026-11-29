@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,24 @@ const CANDIDATE_PUBLIC_DIRS = [
   join(__dirname, '..', 'public'),
   join(__dirname, '..', '..', 'public')
 ];
+
+function readPackageVersion(): string {
+  for (const rel of [join(__dirname, '..', 'package.json'), join(__dirname, '..', '..', 'package.json')]) {
+    if (existsSync(rel)) {
+      try {
+        const parsed = JSON.parse(readFileSync(rel, 'utf8')) as { version?: string };
+        if (typeof parsed.version === 'string' && parsed.version.trim()) {
+          return parsed.version.trim();
+        }
+      } catch {
+        // ignore parse errors
+      }
+    }
+  }
+  return '2.2.1';
+}
+
+export const APP_VERSION = readPackageVersion();
 
 const STATIC_ALLOWLIST: Record<string, { file: string; contentType: string }> = {
   '/': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
@@ -421,10 +439,38 @@ export interface OpenCenterServer extends http.Server {
   rateLimitCounts: () => { login: number; portal: number };
 }
 
+export function loadOrCreateSessionSecret(dataDir: string): string {
+  const fromEnv = process.env.OPENCENTER_SESSION_SECRET?.trim();
+  const file = join(dataDir, 'session.secret');
+  if (fromEnv) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    if (existsSync(file)) {
+      const existing = readFileSync(file, 'utf8').trim();
+      if (existing && existing !== fromEnv) {
+        throw new Error(
+          `OPENCENTER_SESSION_SECRET does not match existing ${file}; remove the stale file or keep the original secret to avoid invalidating active sessions.`
+        );
+      }
+    } else {
+      writeFileSync(file, fromEnv, { encoding: 'utf8', mode: 0o600 });
+    }
+    return fromEnv;
+  }
+  if (existsSync(file)) {
+    const existing = readFileSync(file, 'utf8').trim();
+    if (existing) return existing;
+  }
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const secret = randomBytes(32).toString('hex');
+  writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
+  return secret;
+}
+
 export function createOpenCenterServer(options: {
   db: OpenCenterDb;
   adminPassword?: string;
   sessionSecret?: string;
+  dataDir?: string;
   allowedOrigins?: string[];
   trustProxy?: boolean;
   trustedProxyHops?: number;
@@ -439,9 +485,17 @@ export function createOpenCenterServer(options: {
 }): OpenCenterServer {
   const { db } = options;
   const configuredPassword = options.adminPassword || process.env.OPENCENTER_ADMIN_PASSWORD || '';
-  const generatedPasswordUsed = configuredPassword.length === 0;
-  const adminPassword = generatedPasswordUsed ? randomBytes(18).toString('base64url') : configuredPassword;
-  const sessionSecret = options.sessionSecret || process.env.OPENCENTER_SESSION_SECRET || randomBytes(32).toString('hex');
+  const existingAdmin = db.hasAdminUser('admin');
+  const generatedPasswordUsed = configuredPassword.length === 0 && !existingAdmin;
+  const adminPassword = configuredPassword.length > 0
+    ? configuredPassword
+    : generatedPasswordUsed
+      ? randomBytes(18).toString('base64url')
+      : '';
+  const sessionSecret =
+    options.sessionSecret ||
+    process.env.OPENCENTER_SESSION_SECRET?.trim() ||
+    (options.dataDir ? loadOrCreateSessionSecret(options.dataDir) : randomBytes(32).toString('hex'));
   const trustProxy = options.trustProxy ?? (process.env.TRUST_PROXY === 'true');
   const parsedHops = Number(options.trustedProxyHops ?? process.env.TRUSTED_PROXY_HOPS ?? '1');
   const trustedProxyHops = Number.isFinite(parsedHops) && parsedHops >= 1 ? Math.floor(parsedHops) : 1;
@@ -482,7 +536,9 @@ export function createOpenCenterServer(options: {
     }
   };
 
-  db.upsertAdminPasswordSync('admin', adminPassword);
+  if (adminPassword) {
+    db.upsertAdminPasswordSync('admin', adminPassword);
+  }
 
   const checkLoginRateLimit = (ip: string, username: string): number | null => {
     const now = Date.now();
@@ -618,6 +674,7 @@ export function createOpenCenterServer(options: {
         jsonReply(200, {
           ok: true,
           service: 'open-center-os',
+          version: APP_VERSION,
           mode: 'sqlite-server',
           license: 'MIT',
           authRequired: true
@@ -630,6 +687,7 @@ export function createOpenCenterServer(options: {
           ok: true,
           brand: 'ApexHive Labs',
           productId: 'open-center-os',
+          version: APP_VERSION,
           license: 'MIT',
           supportEmail: 'apexhive.hq@proton.me',
           mode: 'sqlite-server',
@@ -879,6 +937,11 @@ export function createOpenCenterServer(options: {
         if (!parsed.success) throw new DomainError(400, 'INVALID_INPUT', parsed.error.message);
         const result = db.convertLeadToStudent(leadConvertMatch[1], parsed.data);
         jsonReply(200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/teachers') {
+        jsonReply(200, { ok: true, teachers: db.getSchedule(branchIdQuery).teachers });
         return;
       }
 

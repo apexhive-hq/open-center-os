@@ -84,9 +84,9 @@
 
         <section id="auth-login-bar" class="card" hidden>
           <h2 id="auth-login-heading" style="margin-top:0;">Admin Sign-In Required (SQLite Server Mode)</h2>
-          <p id="auth-login-sub" class="subtitle">All student, POS, lead, branch, and invoice API routes are protected by HMAC-SHA256 HttpOnly sessions.</p>
+          <p id="auth-login-sub" class="subtitle">Default username: admin. All student, POS, lead, branch, and invoice API routes are protected by HMAC-SHA256 HttpOnly sessions.</p>
           <form id="auth-login-form" class="inline-form">
-            <input id="auth-password-input" class="text-input" type="password" placeholder="Admin password (OPENCENTER_ADMIN_PASSWORD)" autocomplete="current-password" required>
+            <input id="auth-password-input" class="text-input" type="password" placeholder="Admin password (default user: admin)" autocomplete="current-password" required>
             <button id="auth-login-btn" class="btn btn-primary" type="submit">Sign In</button>
           </form>
           <div id="auth-login-status" class="status-box" hidden></div>

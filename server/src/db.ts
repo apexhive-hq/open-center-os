@@ -1,5 +1,5 @@
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
@@ -111,18 +111,41 @@ function maskPhone(phone: string): string {
 
 export class OpenCenterDb {
   readonly db: DatabaseSync;
+  private readonly dbPath: string;
   private txDepth = 0;
 
   constructor(dbPath: string) {
+    this.dbPath = dbPath;
     if (dbPath !== ':memory:') {
-      mkdirSync(dirname(dbPath), { recursive: true });
+      const dir = dirname(dbPath);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try {
+        chmodSync(dir, 0o700);
+      } catch {
+        // Ignore on platforms/filesystems without POSIX chmod support
+      }
     }
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA foreign_keys = ON;');
     if (dbPath !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');
+      this.db.exec('PRAGMA busy_timeout = 5000;');
     }
     this.initSchema();
+    this.protectSqliteFiles();
+  }
+
+  private protectSqliteFiles(): void {
+    if (this.dbPath === ':memory:') return;
+    for (const file of [this.dbPath, `${this.dbPath}-wal`, `${this.dbPath}-shm`]) {
+      if (existsSync(file)) {
+        try {
+          chmodSync(file, 0o600);
+        } catch {
+          // Ignore on platforms/filesystems without POSIX chmod support
+        }
+      }
+    }
   }
 
   close(): void {
@@ -298,6 +321,11 @@ export class OpenCenterDb {
     `);
   }
 
+  hasAdminUser(username = 'admin'): boolean {
+    const normalized = username.trim().toLowerCase() || 'admin';
+    return Boolean(this.db.prepare('SELECT 1 FROM admin_users WHERE username = ?').get(normalized));
+  }
+
   upsertAdminPasswordSync(username: string, password: string): void {
     const normalized = username.trim().toLowerCase() || 'admin';
     const hash = hashPasswordScryptSync(password);
@@ -307,11 +335,12 @@ export class OpenCenterDb {
       this.db
         .prepare('UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE username = ?')
         .run(hash, now, normalized);
-      return;
+    } else {
+      this.db
+        .prepare('INSERT INTO admin_users (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(makeId('usr'), normalized, hash, 'admin', now, now);
     }
-    this.db
-      .prepare('INSERT INTO admin_users (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(makeId('usr'), normalized, hash, 'admin', now, now);
+    this.protectSqliteFiles();
   }
 
   async upsertAdminPassword(username: string, password: string): Promise<void> {
@@ -323,11 +352,12 @@ export class OpenCenterDb {
       this.db
         .prepare('UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE username = ?')
         .run(hash, now, normalized);
-      return;
+    } else {
+      this.db
+        .prepare('INSERT INTO admin_users (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(makeId('usr'), normalized, hash, 'admin', now, now);
     }
-    this.db
-      .prepare('INSERT INTO admin_users (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(makeId('usr'), normalized, hash, 'admin', now, now);
+    this.protectSqliteFiles();
   }
 
   async verifyAdminLogin(username: string, password: string): Promise<boolean> {
@@ -358,6 +388,7 @@ export class OpenCenterDb {
     this.db
       .prepare('INSERT INTO sessions (id, token_hash, username, role, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)')
       .run(params.id, params.tokenHash, params.username, params.role, params.expiresAt, new Date(now).toISOString());
+    this.protectSqliteFiles();
   }
 
   isSessionActive(id: string, tokenHash: string): boolean {
@@ -387,6 +418,7 @@ export class OpenCenterDb {
       this.txDepth -= 1;
       if (this.txDepth === 0) {
         this.db.exec('COMMIT;');
+        this.protectSqliteFiles();
       } else {
         this.db.exec(`RELEASE SAVEPOINT sp_${this.txDepth};`);
       }
@@ -630,10 +662,26 @@ export class OpenCenterDb {
   }
 
   findCourseByTitle(branchId: string, title: string): CourseRecord | null {
+    const normalizeTitle = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+    const normalized = normalizeTitle(title);
+    const matches = this.listCourses(branchId).filter(
+      (c) => normalizeTitle(c.title) === normalized || normalizeTitle(c.titleZh) === normalized
+    );
+    if (matches.length > 1) {
+      throw new DomainError(
+        409,
+        'COURSE_TITLE_AMBIGUOUS',
+        `Multiple courses match "${title.trim()}" in this branch; specify courseId.`
+      );
+    }
+    return matches[0] ?? null;
+  }
+
+  findCatalogItemByTitle(branchId: string, title: string): CatalogItemRecord | null {
     const normalized = title.trim().toLowerCase();
     return (
-      this.listCourses(branchId).find(
-        (c) => c.title.trim().toLowerCase() === normalized || c.titleZh.trim().toLowerCase() === normalized
+      this.listCatalogItems(branchId).find(
+        (it) => it.title.trim().toLowerCase() === normalized || it.titleZh.trim().toLowerCase() === normalized
       ) ?? null
     );
   }
@@ -671,11 +719,20 @@ export class OpenCenterDb {
     const branch = this.db.prepare('SELECT id, currency FROM branches WHERE id = ?').get(input.branchId);
     if (!branch) throw new DomainError(404, 'BRANCH_NOT_FOUND', 'Branch not found.');
 
+    const cleanTitle = input.title.trim();
+    const cleanTitleZh = (input.titleZh ?? input.title).trim();
+    if (
+      this.findCourseByTitle(input.branchId, cleanTitle) ||
+      (cleanTitleZh && this.findCourseByTitle(input.branchId, cleanTitleZh))
+    ) {
+      throw new DomainError(409, 'COURSE_TITLE_EXISTS', `Course "${cleanTitle}" already exists in branch.`);
+    }
+
     const record: CourseRecord = {
       id: makeId('crs'),
       branchId: input.branchId,
-      title: input.title.trim(),
-      titleZh: (input.titleZh ?? input.title).trim(),
+      title: cleanTitle,
+      titleZh: cleanTitleZh,
       category: input.category === 'studio' ? 'studio' : 'education',
       defaultCredits: input.defaultCredits,
       priceCents: input.priceCents,
@@ -944,9 +1001,55 @@ export class OpenCenterDb {
         const lineTotalCents = qty * unitPriceCents;
         subtotalCents += lineTotalCents;
 
+        const rawTitle = item.title.trim();
+        let matchedCourseRow: Record<string, unknown> | undefined;
+        if (item.kind === 'course' && item.courseId) {
+          matchedCourseRow = this.db
+            .prepare('SELECT id, title, title_zh FROM courses WHERE id = ? AND branch_id = ?')
+            .get(item.courseId, input.branchId);
+          if (!matchedCourseRow) {
+            throw new DomainError(404, 'COURSE_NOT_FOUND', `Course ${item.courseId} not found in branch.`);
+          }
+        } else if (item.kind === 'course') {
+          const existingCourse = this.findCourseByTitle(input.branchId, rawTitle);
+          if (existingCourse) {
+            matchedCourseRow = {
+              id: existingCourse.id,
+              title: existingCourse.title,
+              title_zh: existingCourse.titleZh
+            };
+          }
+        }
+
+        const explicitZh = item.titleZh?.trim();
+        const dbCourseZh = matchedCourseRow ? String(matchedCourseRow.title_zh ?? '').trim() : '';
+        const catalogMatch =
+          !explicitZh && !dbCourseZh
+            ? this.findCatalogItemByTitle(input.branchId, rawTitle) ?? this.findCourseByTitle(input.branchId, rawTitle)
+            : (!explicitZh && dbCourseZh === rawTitle
+                ? this.findCatalogItemByTitle(input.branchId, rawTitle) ?? this.findCourseByTitle(input.branchId, rawTitle)
+                : null);
+        const catalogZh = catalogMatch?.titleZh?.trim() || '';
+
+        const hasDistinctZh = (val: string) =>
+          val.length > 0 && (val !== rawTitle || /[\u4e00-\u9fff]/.test(val));
+
+        let resolvedTitleZh: string;
+        if (explicitZh) {
+          resolvedTitleZh = explicitZh;
+        } else if (hasDistinctZh(dbCourseZh)) {
+          resolvedTitleZh = dbCourseZh;
+        } else if (hasDistinctZh(catalogZh)) {
+          resolvedTitleZh = catalogZh;
+        } else if (/[\u4e00-\u9fff]/.test(rawTitle)) {
+          resolvedTitleZh = rawTitle;
+        } else {
+          resolvedTitleZh = `${rawTitle}（${item.kind === 'material' ? '教材/項目' : '課程套票'}）`;
+        }
+
         lines.push({
-          title: `${item.title.trim()} x${qty}`,
-          titleZh: `${(item.titleZh ?? item.title).trim()} x${qty}`,
+          title: `${rawTitle} x${qty}`,
+          titleZh: `${resolvedTitleZh} ×${qty}`,
           kind: item.kind,
           qty,
           unitPriceCents,
@@ -954,15 +1057,16 @@ export class OpenCenterDb {
         });
 
         if (item.kind === 'course') {
-          let courseId = item.courseId;
-          let courseTitle = item.title.trim();
-          let courseTitleZh = (item.titleZh ?? item.title).trim();
+          let courseId: string;
+          let courseTitle = rawTitle;
+          let courseTitleZh = resolvedTitleZh;
 
-          if (courseId) {
-            const c = this.db.prepare('SELECT id, title, title_zh FROM courses WHERE id = ? AND branch_id = ?').get(courseId, input.branchId);
-            if (!c) throw new DomainError(404, 'COURSE_NOT_FOUND', `Course ${courseId} not found in branch.`);
-            courseTitle = String(c.title);
-            courseTitleZh = String(c.title_zh);
+          if (matchedCourseRow) {
+            courseId = String(matchedCourseRow.id);
+            courseTitle = String(matchedCourseRow.title);
+            courseTitleZh = hasDistinctZh(String(matchedCourseRow.title_zh ?? '').trim())
+              ? String(matchedCourseRow.title_zh).trim()
+              : resolvedTitleZh;
           } else {
             const autoCourse = this.createCourse({
               branchId: input.branchId,
@@ -1187,8 +1291,11 @@ export class OpenCenterDb {
       'invoiceNumber',
       'issuedDate',
       'branch',
+      'branchZh',
       'student',
+      'studentZh',
       'item',
+      'itemZh',
       'subtotal',
       'discount',
       'amount',
@@ -1203,8 +1310,11 @@ export class OpenCenterDb {
           inv.invoiceNumber,
           inv.issuedDate,
           inv.branchName ?? inv.branchId,
+          inv.branchNameZh || inv.branchName || inv.branchId,
           inv.studentName ?? inv.studentId,
+          inv.studentNameZh || inv.studentName || inv.studentId,
           inv.itemLabel,
+          inv.itemLabelZh || inv.itemLabel,
           (inv.subtotalCents / 100).toFixed(2),
           (inv.discountCents / 100).toFixed(2),
           (inv.amountCents / 100).toFixed(2),

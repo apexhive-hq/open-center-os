@@ -4,7 +4,7 @@ Self-hosted multi-branch operations server (`node:sqlite` on Node >= 24) and tri
 
 ```
 +-----------------------------------------------------------------------------+
-|                        open-center-os v2.2 Architecture                      |
+|                        open-center-os v2.2.1 Architecture                    |
 +-----------------------------------------------------------------------------+
 |  Web App Shell (server/public) ---> Node 24 HTTP + node:sqlite (server/src)  |
 |  - scrypt + SQLite Session Auth     - Login Rate Limit + Strict CORS        |
@@ -17,9 +17,9 @@ Self-hosted multi-branch operations server (`node:sqlite` on Node >= 24) and tri
 
 ## Security & Authentication Model
 
-- **Session / Bearer Admin Auth:** Mutating and PII routes (`/api/branches`, `/api/students`, `/api/leads`, `/api/invoices`, `/api/pos/checkout`, `/api/schedule`, `/api/checkin`, `/api/analytics`) require an authenticated admin session (`POST /api/auth/login` issuing an `HttpOnly; SameSite=Lax` HMAC-SHA256 cookie and Bearer token backed by a SQLite `sessions` store). `POST /api/auth/logout` revokes the session token server-side.
+- **Session / Bearer Admin Auth & Persistent Signing Secret:** Mutating and PII routes (`/api/branches`, `/api/students`, `/api/leads`, `/api/invoices`, `/api/pos/checkout`, `/api/schedule`, `/api/checkin`, `/api/analytics`) require an authenticated admin session (`POST /api/auth/login` issuing an `HttpOnly; SameSite=Lax` HMAC-SHA256 cookie and Bearer token backed by a SQLite `sessions` store). The default admin username is **`admin`** (`POST /api/auth/login` accepts `{ "username": "admin", "password": "..." }` and defaults `username` to `"admin"` when omitted). `POST /api/auth/logout` revokes the session token server-side. Set `OPENCENTER_SESSION_SECRET` in production; it is persisted to `<data-dir>/session.secret` (`0600`) when missing, and startup fails closed if `<data-dir>/session.secret` already exists with a mismatched secret.
 - **scrypt Password Storage & Login Lockout:** Admin credentials are stored as per-user salted `crypto.scrypt` hashes with timing-safe verification, and `POST /api/auth/login` enforces per-IP + username lockout backoff (`429`) on repeated failures.
-- **Auto-Generated Per-Instance Password:** Set `OPENCENTER_ADMIN_PASSWORD` in production (or `--admin-password`). When unset, a random CSPRNG password is generated at startup and logged once.
+- **Admin Password Persistence on Restart:** Set `OPENCENTER_ADMIN_PASSWORD` in production (or `--admin-password`). On first startup against a fresh database with no password set, a random CSPRNG password is generated and logged once; on subsequent restarts without `--admin-password` / `OPENCENTER_ADMIN_PASSWORD`, the existing admin hash in SQLite is preserved rather than overwritten. Data directory permissions are restricted to `0700` and SQLite files (`open-center.sqlite`, `-wal`, `-shm`) to `0600`.
 - **Trusted Proxy Opt-In:** `x-forwarded-proto` and `x-forwarded-for` are only honored when `TRUST_PROXY=true` is explicitly configured.
 - **Locked CORS:** Wildcard `Access-Control-Allow-Origin: *` is disabled. Same-origin requests matching `Host` and protocol (honoring `x-forwarded-proto` only when `TRUST_PROXY=true`) are permitted; cross-origin access is permitted only for origins explicitly listed in `OPENCENTER_ALLOWED_ORIGINS`.
 - **Public Read-Only Endpoints:** `/api/health`, `/api/config`, `/api/auth/me`, `/api/portal/:passCode` (rate-limited; masked contact + credit balance only), and `/api/pass/:passCode.svg` (rendered strictly from authentic database pass records with 128-bit `passCode` entropy).
@@ -42,13 +42,18 @@ OPENCENTER_ADMIN_PASSWORD="change-me-local" node dist/src/cli.js serve --seed --
 docker build -t open-center-os .
 docker run -d -p 3800:3800 \
   -e OPENCENTER_ADMIN_PASSWORD="change-me-prod" \
+  -e OPENCENTER_SESSION_SECRET="replace-with-random-64-hex" \
   -v open-center-data:/app/data \
   open-center-os
 ```
 
-Set `-e DEV_SEED=true` only in development if you want demo branches/students seeded when the database has zero branches.
+Set `-e DEV_SEED=true` only in development if you want demo branches/students seeded when the database has zero branches. `OPENCENTER_SESSION_SECRET` (if set) or an auto-generated secret is stored at `/app/data/session.secret` (`0600`) so active sessions stay valid across container restarts.
 
-Open `http://127.0.0.1:3800/` and sign in with your admin password.
+### Backups (`node:sqlite` WAL Mode)
+
+SQLite runs with `journal_mode=WAL` and `busy_timeout=5000`. To back up safely, either stop the server first (triggering a clean WAL checkpoint) or copy `open-center.sqlite` together with `open-center.sqlite-wal` and `open-center.sqlite-shm` (plus `session.secret` if used).
+
+Open `http://127.0.0.1:3800/` and sign in with username `admin` (default) and your configured admin password.
 
 Run the integration test suite:
 
